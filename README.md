@@ -1,5 +1,7 @@
 # BurpShot
 
+中文文档：[README.zh-CN.md](README.zh-CN.md)
+
 BurpShot is a Burp Suite extension for capturing Burp interface and HTTP message evidence as PNG files. It renders Swing components inside the Burp process, so standard captures do not require operating-system screen-recording or accessibility permissions.
 
 ## Capabilities
