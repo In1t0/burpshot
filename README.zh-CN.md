@@ -14,7 +14,7 @@ BurpShot 是一个 Burp Suite Java 扩展，用于把 Burp 界面和 HTTP 证据
 
 1. 打开 Burp Suite：**Extensions → Installed → Add**。
 2. 类型选择 **Java**，选择 Release 中的 `burpshot.jar`。
-3. 在扩展输出中确认出现 `BurpShot 2.1 loaded`。
+3. 在扩展输出中确认出现 `BurpShot 2.2 loaded`。
 
 替换已经加载的版本时，请先卸载旧扩展，再加载新的 JAR。Burp 不会自动替换已经加载的扩展。
 

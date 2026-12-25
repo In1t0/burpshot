@@ -20,7 +20,7 @@ import java.util.List;
 public class BurpShotExtension implements BurpExtension {
 
     static final String NAME = "BurpShot";
-    static final String VERSION = "2.1";
+    static final String VERSION = "2.2";
 
     @Override
     public void initialize(MontoyaApi api) {

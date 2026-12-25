@@ -308,12 +308,18 @@ final class BurpTabs {
     }
 
     private static void outline(StringBuilder sb, Component scope, int depth, int maxDepth) {
+        // Burp sometimes has two tab bars side by side with the same title (Dashboard shows "Summary" in
+        // both). A path resolves to the first one, so later duplicates are not listed.
+        java.util.Set<String> listed = new java.util.HashSet<>();
         for (JTabbedPane pane : childPanes(scope)) {
             if (isEditorViews(pane)) {
                 continue;
             }
             int n = pane.getTabCount();
             for (int i = 0; i < Math.min(n, MAX_TABS_LISTED); i++) {
+                if (!listed.add(title(pane, i).toLowerCase(Locale.ROOT))) {
+                    continue;
+                }
                 sb.append("  ".repeat(depth)).append("- ").append(title(pane, i));
                 if (pane.getSelectedIndex() == i) {
                     sb.append("   [visible]");

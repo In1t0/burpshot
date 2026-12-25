@@ -24,7 +24,7 @@ BurpShot is a Burp Suite extension for capturing Burp interface and HTTP message
 
 1. In Burp Suite, open **Extensions → Installed** and select **Add**.
 2. Choose extension type **Java**, then select `burpshot.jar`.
-3. Confirm the extension output contains `BurpShot 2.1 loaded`.
+3. Confirm the extension output contains `BurpShot 2.2 loaded`.
 
 When replacing an existing installation, unload the old extension before loading the new JAR. Burp does not replace an already loaded extension when the JAR file on disk changes.
 
