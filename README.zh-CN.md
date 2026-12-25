@@ -40,11 +40,12 @@ Burp 的公开 Montoya API 没有提供向 Repeater 内置工具栏插入按钮�
 | --- | --- |
 | `list_requests` | 搜索 Proxy 历史、Repeater 记录和其他扩展通过 Burp HTTP API 发出的请求。 |
 | `get_request` | 读取请求或响应文本，并返回行号。 |
-| `capture_burp_ui` | 截取完整的真实 Burp 窗口。传入 `tab_name` 时，会临时选中指定 Repeater 标签，截图后恢复原来的顶层标签。 |
+| `list_burp_tabs` | 列出 Burp 的窗口和各级工具标签页，并标出你当前看到的是哪一页。消息编辑器的视图标签（Pretty、Raw、Hex、Inspector 等）不在列表里，但截图里照常显示，保持你上次选的视图。 |
+| `capture_burp_ui` | 截取完整的 Burp 窗口。传入 `page`（例如 `["Repeater", "3"]`、`["Proxy", "HTTP history"]`）时在后台截取指定页面：在内存里切换、绘制，再立刻切回，屏幕上不会出现切换，Burp 在后台也能截。不传 `page` 时截取当前显示的页面。 |
 | `capture_http_exchange` | 使用 Burp 原生请求/响应编辑器离屏截图，不切换当前 Burp 页面。 |
 | `annotate_image` | 按像素坐标对已保存图片打码、画框和添加说明。 |
 | `combine_images` | 拼接普通截图；完整 Burp 界面截图会被拒绝，以免丢失 Burp 上下文。 |
-| `list_screenshots` / `get_screenshot` | 列出截图或获取截图预览。 |
+| `list_screenshots` / `get_screenshot` | 列出截图，或把一张截图作为图片返回给 LLM 查看。 |
 
 ### 截取 MCP 发包后的响应
 
@@ -52,7 +53,7 @@ Burp 的公开 Montoya API 没有提供向 Repeater 内置工具栏插入按钮�
 
 1. `list_requests`，设置 `source=extension` 并按目标主机过滤。
 2. 找到本次请求的 ID。
-3. 调用 `capture_http_exchange`，设置 `show=both`；响应可能包含 Cookie 时建议使用 `redact_preset=["credentials"]`。
+3. 调用 `capture_http_exchange`，设置 `show=both`。
 
 如果发送工具返回 `httpResponse=null`，就没有可截取的完整响应，不能把请求单独称为请求+响应截图。
 
@@ -62,17 +63,23 @@ Burp 的公开 Montoya API 没有提供向 Repeater 内置工具栏插入按钮�
 
 - 请求已经在 Repeater 中实际发送；
 - Response 编辑器已经显示响应；
-- 调用 `capture_burp_ui` 并传入对应的 `tab_name`。
+- 调用 `capture_burp_ui`，设置 `page=["Repeater", "<标签名>"]`。这一步在后台完成，不会切换你当前看的页面。
 
 `create_repeater_tab` 和 `create_repeater_tab_http2` 只创建标签，不会发送请求。`send_http1_request` 和 `send_http2_request` 通过扩展 HTTP API 发包，也不会把响应写回 Repeater。BurpShot 可以选择 Repeater 标签并截图，但没有发送该标签请求的公开 API；如果没有可用的发送工具，需要用户先点击 Send。
 
 ## 打码和标注
 
+截图默认不打码。MCP 说明会告诉 LLM：截图用于内部报告，保留原样即可；只有用户明确要求隐藏某些内容时（例如“把 Cookie 打码”“把域名遮住”），才只对这些内容打码。
+
 `capture_burp_ui` 和 `capture_http_exchange` 支持在可读 Swing 文本组件中按文本打码和高亮。内置预设包括凭据、个人信息和主机名。
 
 表格、标签或其他没有暴露文本组件的界面元素，可以用 `annotate_image` 按像素矩形遮挡。坐标以完整原图为准，不是 MCP 返回的缩略预览坐标。
 
-使用标注或打码后的图片前，请检查工具返回的预览。文本打码不能覆盖 Burp 绘制的所有表格和标签。
+文本打码不能覆盖 Burp 绘制的所有表格和标签，所以打码或标注后，LLM 应先用 `get_screenshot` 看一眼再使用。
+
+## 图片 token
+
+截图工具只返回保存路径和尺寸，不返回图片，一次截图只消耗 LLM 几十个 token。保存的文件始终是原始分辨率。LLM 需要查看时，`get_screenshot` 返回长边 1024 像素的缩略图，一张 Burp 窗口约 1,000 个 token；要看清小字可以传 `max_edge`。截图工具也可以传 `return_image=true`，直接附带这张缩略图。
 
 ## 构建
 

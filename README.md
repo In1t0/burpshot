@@ -50,15 +50,16 @@ The bearer token is generated on first use and persists in Burp user preferences
 | --- | --- |
 | `list_requests` | Search Proxy history, recorded Repeater exchanges, and completed HTTP requests sent through other Burp extensions. |
 | `get_request` | Read an exchange's request or response text with line numbers. |
-| `capture_burp_ui` | Capture the complete live Burp window. The optional `tab_name` temporarily selects a named Repeater tab and restores the prior top-level Burp tab after capture. |
+| `list_burp_tabs` | List Burp's windows and tool tabs as an outline, marking the page currently on screen. Message editor view tabs (Pretty, Raw, Hex, Inspector, ...) are left out of the list; they still appear in screenshots as you left them. |
+| `capture_burp_ui` | Capture the complete Burp window. With `page` (for example `["Repeater", "3"]` or `["Proxy", "HTTP history"]`) it captures that page in the background: the tabs are switched, painted and switched back in memory before the screen updates, so nothing visibly changes and Burp does not need to be in front. Without `page` it captures the page currently shown. |
 | `capture_http_exchange` | Capture a selected exchange in Burp's native request and response editors, rendered offscreen without switching the visible Burp page. |
 | `annotate_image` | Redact or mark a saved image using pixel coordinates. Cropping is rejected for full Burp UI screenshots. |
 | `combine_images` | Combine saved screenshots. Full Burp UI screenshots are rejected to preserve their interface context. |
-| `list_screenshots` / `get_screenshot` | List saved screenshots or retrieve an image preview. |
+| `list_screenshots` / `get_screenshot` | List saved screenshots or return one as an image so the LLM can look at it. |
 
 ### Capturing a response returned by another MCP
 
-For a completed request sent by PortSwigger's MCP, first wait for `send_http1_request` or `send_http2_request` to return a non-null HTTP response. Then use BurpShot `list_requests` with `source=extension` and the target host, and pass the matching ID to `capture_http_exchange` with `show=both`. Use `redact_preset=["credentials"]` when the response may contain cookies or other credentials.
+For a completed request sent by PortSwigger's MCP, first wait for `send_http1_request` or `send_http2_request` to return a non-null HTTP response. Then use BurpShot `list_requests` with `source=extension` and the target host, and pass the matching ID to `capture_http_exchange` with `show=both`.
 
 If the send tool returns `httpResponse=null`, there is no completed exchange response to capture. Do not describe a request-only image as a request and response screenshot. Extension-originated exchanges are retained in memory after BurpShot loads, up to 200 items.
 
@@ -66,17 +67,23 @@ If the send tool returns `httpResponse=null`, there is no completed exchange res
 
 ### Capturing the Repeater response status
 
-To include Burp's native Repeater response and bottom-right byte and elapsed-time status, the request must already have been sent in Repeater and its Response editor must be populated. Then call `capture_burp_ui` with the Repeater tab name. BurpShot selects that tab for the capture and restores the prior top-level tab afterward.
+To include Burp's native Repeater response and bottom-right byte and elapsed-time status, the request must already have been sent in Repeater and its Response editor must be populated. Then call `capture_burp_ui` with `page=["Repeater", "<tab>"]`. The capture happens in the background and does not change the page you are looking at.
 
 Creating a Repeater tab with PortSwigger's `create_repeater_tab` or `create_repeater_tab_http2` only places the request in Repeater; it does not send it. PortSwigger's `send_http1_request` and `send_http2_request` send through the extension HTTP API and do not populate a Repeater tab. BurpShot's public API can select a Repeater tab for capture, but cannot send that tab. If no available tool can send the Repeater request, the user must send it first.
 
 ## Redaction and annotation
 
+Screenshots are not redacted by default. The MCP instructions tell the LLM to leave evidence as it is, since the screenshots are meant for internal reports, and to redact only what the user explicitly asks to hide, for example "hide the cookies" or "redact the domain".
+
 `capture_burp_ui` and `capture_http_exchange` support text-based redaction and highlighting in readable Swing text components. Built-in redaction presets include credentials, personally identifiable information, and host names. If requested redaction matches nothing, the capture is rejected by default.
 
 Tables, labels, and other UI elements that do not expose readable Swing text can be covered with pixel rectangles using `annotate_image`. Coordinates refer to the full-size source image, not the returned preview.
 
-Always inspect the returned preview before using an annotated or redacted screenshot. Text redaction does not cover every Burp-drawn table or label.
+Text redaction does not cover every Burp-drawn table or label, so the LLM should look at a redacted or annotated screenshot with `get_screenshot` before using it.
+
+## Image tokens
+
+Screenshot tools return the saved path and size, not the image, so a capture costs the LLM only a few dozen tokens. Saved files are always full resolution. When the LLM needs to see a result, `get_screenshot` returns it downscaled to 1024 px on the long edge, about 1,000 tokens for a Burp window; pass `max_edge` to read small text. Capture tools also accept `return_image=true` to return that preview straight away.
 
 ## Screenshot storage and settings
 

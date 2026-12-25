@@ -33,33 +33,35 @@ import java.util.concurrent.TimeoutException;
 final class McpTools {
 
     static final String INSTRUCTIONS = """
-            This MCP server is the BurpShot extension running INSIDE Burp Suite. Use capture_burp_ui whenever the \
-            user asks for the current Burp screen. For a specific Proxy/Repeater history packet that must be \
-            captured without changing the visible Burp UI, use list_requests then capture_http_exchange with the \
-            returned source and id; this uses Burp-native editors offscreen. For a response screenshot using \
-            PortSwigger MCP, wait for send_http1_request or send_http2_request to return a non-null HTTP response, \
-            then call list_requests with source=extension and the target host, and pass the matching id to \
-            capture_http_exchange with show=both and redact_preset=[credentials]. Inspect the preview. If the send \
-            tool returns httpResponse=null, there is no completed response to capture; do not claim otherwise. \
-            capture_burp_ui with tab_name can select an existing Repeater tab for a full-window capture, then restore
-            the prior top-level Burp tab. It does not send the Repeater request. PortSwigger create_repeater_tab and
-            create_repeater_tab_http2 only create tabs; send_http1_request/send_http2_request send through Burp's
-            extension API and do not populate a Repeater tab. A native Repeater response/elapsed-time status screenshot
-            is available only after the Repeater request has actually been sent and its response is visible there.
-            If no available tool can send that Repeater tab, ask the user to send it first. Do not claim a response-time
-            status screenshot from capture_http_exchange: its offscreen editors do not include Repeater's bottom-right
-            status bar.\
-            Use capture_burp_ui whenever the user asks for the current Burp screen or a screenshot of a Burp page. \
-            capture_burp_ui captures the live Burp interface; use target=window to preserve the whole Burp window, \
-            including its tool tabs and layout. Do not replace that screenshot with a generated or reconstructed \
-            HTTP image. Inspect the returned preview. annotate_image keeps the captured Burp pixels and adds only requested marks; it rejects \
-            crops of Burp UI screenshots so the Burp window remains visible. Do not combine or redraw a Burp UI \
-            screenshot. If sensitive text must be hidden, redact it in \
-            capture_burp_ui and inspect the preview; text redaction only covers readable Swing text. Use annotate_image \
-            for visible tables or labels that text redaction cannot reach. Return the original full-window capture \
-            or its marked-up copy as the screenshot evidence.""";
+            BurpShot runs inside Burp Suite and screenshots Burp's own interface. Screenshots are painted in \
+            memory, so they work while Burp is in the background and never switch what the user sees.
+            - Any Burp page: call list_burp_tabs, then capture_burp_ui with page set to the tab path, e.g. \
+            ["Repeater", "3"], ["Proxy", "HTTP history"] or ["Intruder"]. The tabs are selected only for the \
+            capture and restored at once. Without page, capture_burp_ui shows what the user currently sees.
+            - One HTTP exchange in Burp's editors: list_requests, then capture_http_exchange with its source and id.
+            - A request sent by another MCP (send_http1_request / send_http2_request): wait for a non-null \
+            response, then list_requests with source=extension and the host, then capture_http_exchange.
+            - A Repeater response with its byte count and elapsed time: the request must have been sent in that \
+            Repeater tab. create_repeater_tab only creates the tab, and send_http*_request does not fill it; if \
+            nothing can press Send, ask the user to send it, then capture with page=["Repeater", "<tab>"].
+            Do not redact by default: the screenshots are for internal reports and should show the evidence as it \
+            is. Pass redact or redact_preset only when the user explicitly asks to hide something, and hide only \
+            what they asked for.
+            Results return the saved path, not the image. Look at a result with get_screenshot only when it needs \
+            checking: after redaction (text redaction covers editor text, not tables or tab titles; cover those \
+            with annotate_image), after highlights, or when the user asks to see it.
+            Keep the full Burp window: do not crop, combine or redraw capture_burp_ui screenshots.\
+            """;
 
-    private static final int PREVIEW_EDGE = 1568;
+
+    private static final String REDACT_PRESET_HINT = "Only when the user asks for redaction. Built-in sets: "
+            + "credentials (Authorization, cookies, tokens, JWTs, passwords), pii (phone numbers, e-mail, ID "
+            + "numbers), host (the target host). Default: none.";
+
+    /** Long edge of preview images sent to the model; about 1,000 input tokens for a Burp window. */
+    private static final int PREVIEW_EDGE = 1024;
+    private static final String RETURN_IMAGE_HINT = "Also return a preview image (about 1,000 tokens). Default "
+            + "false: only the saved path and size are returned. Use get_screenshot later to look at a result.";
     private static final int EDT_TIMEOUT_SECONDS = 20;
     private static final List<String> TARGETS = List.of("message", "message_pair", "tab", "window");
 
@@ -147,8 +149,20 @@ final class McpTools {
                         List.of("id")),
                 true, this::getRequest));
 
-        add(new Def("capture_burp_ui", "Screenshot Burp's UI",
-                "Captures the actual live Burp Suite interface from inside the BurpShot extension. This is the required tool when a screenshot must visibly be from Burp. Always capture target=window with no crop so the whole Burp window and its UI remain visible. Optional tab_name selects an existing Repeater tab only for the capture and then restores the prior top-level tab; it does not send the request. For a Repeater response or Burp's bottom-right byte/elapsed-time status, the request must already have been sent in Repeater and its Response editor populated. create_repeater_tab only creates a tab, while send_http1_request/send_http2_request do not populate Repeater. If no tool can send the Repeater tab, ask the user to send it before capturing. Redaction and highlights are overlays on the source Burp pixels. Inspect the returned preview. For table cells, tab labels, or other text that Swing text redaction cannot reach, use annotate_image on this captured image.",
+        add(new Def("list_burp_tabs", "List Burp pages",
+                "Lists Burp's open windows and their tool tabs as an indented outline, marking which tab is "
+                        + "currently visible. Use the titles as the page path for capture_burp_ui. Message editor "
+                        + "view tabs (Pretty, Raw, Hex, Inspector, ...) are not listed; they still appear in "
+                        + "screenshots as the user left them, and can still be named in a page path.",
+                schema(Map.of("depth", prop("integer", "How many tab levels to show, default 3.")), List.of()),
+                true, this::listTabs));
+
+        add(new Def("capture_burp_ui", "Screenshot a Burp page",
+                "Screenshots the full Burp window. With page, it shows that tab for the capture only: the image is "
+                        + "painted in memory and the previous tabs and focus are restored before the screen "
+                        + "updates, so it works in the background and the user sees nothing change. Without page, "
+                        + "it captures what is currently shown. Does not send requests. Redaction and highlights "
+                        + "are drawn over the captured pixels.",
                 schema(captureProps(), List.of()), false, this::captureUi));
 
         add(new Def("capture_http_exchange", "Capture a Burp HTTP exchange",
@@ -157,8 +171,9 @@ final class McpTools {
                         + "Burp tab, focus, or send the request. It shows the selected packet in Burp's native message "
                         + "editors, not the Logger history table or the full Burp window. Use source and id from "
                         + "list_requests. For an extension-originated request, call this only after its send tool "
-                        + "returns a non-null response and list_requests shows the completed exchange. This offscreen capture contains response content but not Repeater's native bottom-right byte/elapsed-time status bar. capture_burp_ui with tab_name can show it only after a response is visible in Repeater. The returned "
-                        + "preview should be checked before use.",
+                        + "returns a non-null response and list_requests shows the completed exchange. It does not "
+                        + "include Repeater's byte count and elapsed time; for those, capture the Repeater tab with "
+                        + "capture_burp_ui page=[\"Repeater\", \"<tab>\"].",
                 schema(exchangeCaptureProps(), List.of("id")), false, this::captureExchange));
 
         add(new Def("annotate_image", "Annotate an image",
@@ -192,7 +207,7 @@ final class McpTools {
                 "Returns a saved screenshot as an image so you can inspect it.",
                 schema(Map.of(
                         "file", prop("string", "File name or path inside the output directory."),
-                        "max_edge", prop("integer", "Downscale so the longer side is at most this many pixels. Default 1568.")),
+                        "max_edge", prop("integer", "Downscale so the longer side is at most this many pixels. Default 1024 (about 1,000 tokens); raise it only to read small text.")),
                         List.of("file")),
                 true, this::getShot));
     }
@@ -230,23 +245,29 @@ final class McpTools {
         p.put("wrap_columns", prop("integer", "Wrap long lines at this many columns, default 110."));
         p.put("decode_body", prop("boolean", "Decompress gzip/deflate bodies. Default true."));
         p.put("file_name", prop("string", "Output name without extension. Placeholders {tool} {host} {date} {time}."));
-        p.put("return_image", prop("boolean", "Include a preview image in the result. Default true."));
+        p.put("return_image", prop("boolean", RETURN_IMAGE_HINT));
         return p;
     }
 
     private static Map<String, Object> captureProps() {
         Map<String, Object> p = new LinkedHashMap<>();
         p.put("target", enumProp("Capture the entire actual Burp window, including tool tabs and Burp chrome, so the screenshot remains identifiable as Burp evidence.", List.of("window"), "window"));
-        p.put("tab_name", prop("string", "Optional existing Repeater tab name. Temporarily selects that Repeater tab, captures the full Burp window, then restores the previously active top-level Burp tab."));
-        p.put("redact", arrayProp("Text rules (text, regex, header, param), applied to "
-                + "visible text components.", ruleSchema(false)));
-        p.put("redact_preset", arrayProp("Built-in redaction sets.", enumProp(null, Matchers.PRESETS, null)));
+        Map<String, Object> page = arrayProp("Tab titles from the outermost tab inwards, as listed by "
+                + "list_burp_tabs, e.g. [\"Repeater\", \"3\"] or [\"Proxy\", \"HTTP history\"]. A unique part of a "
+                + "title is enough; \"#2\" means the second tab. Omit to capture what is visible now.", prop("string", null));
+        p.put("page", page);
+        p.put("window", prop("string", "Title (or part of it) of a separate Burp window, e.g. an Intruder attack "
+                + "window. Default: Burp's main window."));
+        p.put("tab_name", prop("string", "Deprecated: same as page=[\"Repeater\", tab_name]."));
+        p.put("redact", arrayProp("Only when the user asks to hide something: text rules (text, regex, header, "
+                + "param), applied to visible text components. Default: nothing is redacted.", ruleSchema(false)));
+        p.put("redact_preset", arrayProp(REDACT_PRESET_HINT, enumProp(null, Matchers.PRESETS, null)));
         p.put("highlight", arrayProp("Text rules to box and number.", ruleSchema(true)));
         p.put("title", prop("string", "Heading drawn above the image."));
         p.put("notes", arrayProp("Extra unnumbered footnotes.", prop("string", null)));
         p.put("allow_no_redaction", prop("boolean", "Save even if redaction rules matched nothing. Default false."));
         p.put("file_name", prop("string", "Output name without extension."));
-        p.put("return_image", prop("boolean", "Include a preview image in the result. Default true."));
+        p.put("return_image", prop("boolean", RETURN_IMAGE_HINT));
         return p;
     }
 
@@ -255,14 +276,15 @@ final class McpTools {
         p.put("source", enumProp("Source from list_requests.", List.of("proxy", "repeater"), "proxy"));
         p.put("id", prop("integer", "Exchange id from list_requests."));
         p.put("show", enumProp("Which message editors to include.", List.of("request", "response", "both"), "both"));
-        p.put("redact", arrayProp("Text rules applied to the native editor text; same match fields as capture_burp_ui.", ruleSchema(false)));
-        p.put("redact_preset", arrayProp("Built-in redaction sets.", enumProp(null, Matchers.PRESETS, null)));
+        p.put("redact", arrayProp("Only when the user asks to hide something: text rules applied to the native "
+                + "editor text; same match fields as capture_burp_ui. Default: nothing is redacted.", ruleSchema(false)));
+        p.put("redact_preset", arrayProp(REDACT_PRESET_HINT, enumProp(null, Matchers.PRESETS, null)));
         p.put("highlight", arrayProp("Text rules to box and number.", ruleSchema(true)));
         p.put("title", prop("string", "Optional heading above the native editors."));
         p.put("notes", arrayProp("Extra unnumbered footnotes.", prop("string", null)));
         p.put("allow_no_redaction", prop("boolean", "Save even if text redaction matched nothing. Default false."));
         p.put("file_name", prop("string", "Output name without extension."));
-        p.put("return_image", prop("boolean", "Include a preview image in the result. Default true."));
+        p.put("return_image", prop("boolean", RETURN_IMAGE_HINT));
         return p;
     }
 
@@ -284,7 +306,7 @@ final class McpTools {
         p.put("title", prop("string", "Heading drawn above the image."));
         p.put("notes", arrayProp("Extra unnumbered footnotes.", prop("string", null)));
         p.put("file_name", prop("string", "Output name without extension. Default: source name + _annotated."));
-        p.put("return_image", prop("boolean", "Include a preview image in the result. Default true."));
+        p.put("return_image", prop("boolean", RETURN_IMAGE_HINT));
         return p;
     }
 
@@ -502,7 +524,7 @@ final class McpTools {
         BufferedImage out = Decor.frame(rendered.image(), a.str("title", null), notes(legend, a), scale, dark, false);
         boolean hideHost = presets.stream().anyMatch(p -> p.equalsIgnoreCase("host"));
         return saved(out, tool, hideHost ? null : host, a.str("file_name", null), warnings,
-                a.bool("return_image", true), null);
+                a.bool("return_image", false), null);
     }
 
     private MessageRenderer.Pane pane(String title, String subtitle, String text, String side, String lineSpec, int maxLines,
@@ -658,58 +680,74 @@ final class McpTools {
             legend.add(new Decor.Note(n, colors.get(colors.size() - 1), h.str("note", null)));
         }
 
-        String repeaterTabName = a.str("tab_name", null);
+        List<String> pagePath = new ArrayList<>(a.strings("page"));
+        String legacyTab = a.str("tab_name", null);
+        if (pagePath.isEmpty() && legacyTab != null && !legacyTab.isBlank()) {
+            pagePath = List.of("Repeater", legacyTab);
+        }
+        String windowTitle = a.str("window", null);
+        boolean background = !pagePath.isEmpty() || (windowTitle != null && !windowTitle.isBlank());
+        List<String> path = pagePath;
+        String[] shownPage = new String[1];
         UiCapture cap = onEdt(() -> {
-            RepeaterTabSelection selection = repeaterTabName == null || repeaterTabName.isBlank()
-                    ? null : selectRepeaterTab(repeaterTabName);
-            try {
-            Toast.dismiss();
-            Component source = selection == null ? capture.lastFocused() : api.userInterface().swingUtils().suiteFrame();
-            Component region = TargetResolver.resolve(source, target);
-            if (region == null) {
-                throw new ToolException("no visible Burp panel to capture");
+            BurpTabs.Shown shown = null;
+            Component source;
+            if (background) {
+                BurpTabs.Page page = BurpTabs.find(api.userInterface().swingUtils().suiteFrame(), windowTitle, path);
+                shownPage[0] = page.describe();
+                shown = BurpTabs.show(page);
+                source = page.window();
+            } else {
+                source = capture.lastFocused();
             }
-            int configured = settings.scale();
-            double scale = configured > 0 ? configured : Renderer.displayScale(region);
-            BufferedImage img = Renderer.render(region, scale);
-            List<JTextComponent> texts = UiText.visibleTextComponents(region);
-            int[] redactHits = new int[redactRules.size()];
-            int[] highlightHits = new int[highlightRules.size()];
-            List<Rectangle> redact = new ArrayList<>();
-            List<Annotator.Box> boxes = new ArrayList<>();
-            boolean[] badged = new boolean[highlightRules.size()];
-            for (JTextComponent t : texts) {
-                String text = t.getText();
-                if (text == null || text.isEmpty()) {
-                    continue;
+            try {
+                Toast.dismiss();
+                Component region = TargetResolver.resolve(source, target);
+                if (region == null) {
+                    throw new ToolException("no Burp window to capture");
                 }
-                String host = Matchers.hostOf(text);
-                for (int i = 0; i < redactRules.size(); i++) {
-                    Args r = redactRules.get(i);
-                    for (Matchers.Range m : Matchers.find(text, r)) {
-                        redactHits[i]++;
-                        redact.addAll(UiText.rects(t, Matchers.keep(m, r.integer("keep_start", 0), r.integer("keep_end", 0)), region, scale));
+                int configured = settings.scale();
+                double scale = configured > 0 ? configured : Renderer.displayScale(region);
+                BufferedImage img = Renderer.render(region, scale);
+                List<JTextComponent> texts = UiText.visibleTextComponents(region);
+                int[] redactHits = new int[redactRules.size()];
+                int[] highlightHits = new int[highlightRules.size()];
+                List<Rectangle> redact = new ArrayList<>();
+                List<Annotator.Box> boxes = new ArrayList<>();
+                boolean[] badged = new boolean[highlightRules.size()];
+                for (JTextComponent t : texts) {
+                    String text = t.getText();
+                    if (text == null || text.isEmpty()) {
+                        continue;
                     }
-                }
-                for (String p : presets) {
-                    for (Matchers.Range m : Matchers.preset(text, p, host)) {
-                        redact.addAll(UiText.rects(t, m, region, scale));
+                    String host = Matchers.hostOf(text);
+                    for (int i = 0; i < redactRules.size(); i++) {
+                        Args r = redactRules.get(i);
+                        for (Matchers.Range m : Matchers.find(text, r)) {
+                            redactHits[i]++;
+                            redact.addAll(UiText.rects(t, Matchers.keep(m, r.integer("keep_start", 0), r.integer("keep_end", 0)), region, scale));
+                        }
                     }
-                }
-                for (int i = 0; i < highlightRules.size(); i++) {
-                    for (Matchers.Range m : Matchers.find(text, highlightRules.get(i))) {
-                        highlightHits[i]++;
-                        for (Rectangle r : UiText.rects(t, m, region, scale)) {
-                            boxes.add(new Annotator.Box(r, badged[i] ? 0 : numbers.get(i), colors.get(i)));
-                            badged[i] = true;
+                    for (String p : presets) {
+                        for (Matchers.Range m : Matchers.preset(text, p, host)) {
+                            redact.addAll(UiText.rects(t, m, region, scale));
+                        }
+                    }
+                    for (int i = 0; i < highlightRules.size(); i++) {
+                        for (Matchers.Range m : Matchers.find(text, highlightRules.get(i))) {
+                            highlightHits[i]++;
+                            for (Rectangle r : UiText.rects(t, m, region, scale)) {
+                                boxes.add(new Annotator.Box(r, badged[i] ? 0 : numbers.get(i), colors.get(i)));
+                                badged[i] = true;
+                            }
                         }
                     }
                 }
-            }
-            return new UiCapture(img, scale, redact, boxes, texts.size(), redactHits, highlightHits, toolName(region));
+                String tool = background && !path.isEmpty() ? path.get(0).toLowerCase(Locale.ROOT) : toolName(region);
+                return new UiCapture(img, scale, redact, boxes, texts.size(), redactHits, highlightHits, tool);
             } finally {
-                if (selection != null) {
-                    selection.restore();
+                if (shown != null) {
+                    shown.restore();
                 }
             }
         });
@@ -732,7 +770,7 @@ final class McpTools {
         noteMisses("redact", redactRules, cap.redactHits(), warnings);
         noteMisses("highlight", highlightRules, cap.highlightHits(), warnings);
         if (wantsTextRedaction) {
-            warnings.add("text redaction only covers text components; check the preview for sensitive data in "
+            warnings.add("text redaction only covers text components; check the image with get_screenshot for sensitive data in "
                     + "tables, tab titles or other labels and cover it with annotate_image");
         }
 
@@ -740,12 +778,12 @@ final class McpTools {
         BufferedImage body = Annotator.apply(cap.image(), cap.redact(), cap.boxes(), a.rect("crop"), unit);
         BufferedImage out = Decor.frame(body, a.str("title", null), notes(legend, a), unit, false, false);
         String info = "captured " + cap.image().getWidth() + "x" + cap.image().getHeight() + " px at " + unit + "x"
-                + (repeaterTabName == null || repeaterTabName.isBlank() ? "" : "; Repeater tab " + repeaterTabName
-                + " selected for capture, previous Burp tab restored");
+                + (background ? "; page " + (shownPage[0].isEmpty() ? "(window)" : shownPage[0])
+                + " painted in the background, the visible Burp page was not changed" : "; the currently visible page");
         String requestedName = a.str("file_name", null);
         String fileName = "burp_ui_" + (requestedName == null || requestedName.isBlank()
                 ? "{time}" : requestedName.replaceFirst("(?i)^burp_ui_", ""));
-        return saved(out, cap.tool(), null, fileName, warnings, a.bool("return_image", true), info);
+        return saved(out, cap.tool(), null, fileName, warnings, a.bool("return_image", false), info);
     }
 
     private Map<String, Object> captureExchange(Args a) throws ToolException {
@@ -854,7 +892,7 @@ final class McpTools {
         if (!requestedName.toLowerCase(Locale.ROOT).startsWith("burp_packet_")) {
             requestedName = "burp_packet_" + requestedName;
         }
-        return saved(out, null, message.host(), requestedName, warnings, a.bool("return_image", true),
+        return saved(out, null, message.host(), requestedName, warnings, a.bool("return_image", false),
                 "offscreen Burp native editor; active Burp UI unchanged");
     }
 
@@ -926,70 +964,6 @@ final class McpTools {
         return null;
     }
 
-    private record RepeaterTabSelection(JTabbedPane mainTabs, int previousMainIndex,
-                                        JTabbedPane repeaterTabs, int previousRepeaterIndex) {
-        void restore() {
-            repeaterTabs.setSelectedIndex(previousRepeaterIndex);
-            mainTabs.setSelectedIndex(previousMainIndex);
-        }
-    }
-
-    /** Selects a Repeater request tab inside Burp, returning enough state to restore the old view. EDT only. */
-    private RepeaterTabSelection selectRepeaterTab(String tabName) throws ToolException {
-        Frame suite = api.userInterface().swingUtils().suiteFrame();
-        if (suite == null) {
-            throw new ToolException("Burp's main window is not available");
-        }
-        for (JTabbedPane main : tabPanes(suite)) {
-            int repeaterIndex = tabIndex(main, "Repeater");
-            if (repeaterIndex < 0) {
-                continue;
-            }
-            Component repeaterContent = main.getComponentAt(repeaterIndex);
-            for (JTabbedPane repeaterTabs : tabPanes(repeaterContent)) {
-                int targetIndex = tabIndex(repeaterTabs, tabName);
-                if (targetIndex >= 0) {
-                    int oldMain = main.getSelectedIndex();
-                    int oldRepeater = repeaterTabs.getSelectedIndex();
-                    repeaterTabs.setSelectedIndex(targetIndex);
-                    main.setSelectedIndex(repeaterIndex);
-                    main.revalidate();
-                    main.repaint();
-                    return new RepeaterTabSelection(main, oldMain, repeaterTabs, oldRepeater);
-                }
-            }
-        }
-        throw new ToolException("Repeater tab not found: " + tabName
-                + ". Create it first with PortSwigger MCP create_repeater_tab or create_repeater_tab_http2.");
-    }
-
-    private static int tabIndex(JTabbedPane tabs, String title) {
-        for (int i = 0; i < tabs.getTabCount(); i++) {
-            if (tabs.getTitleAt(i) != null && tabs.getTitleAt(i).trim().equalsIgnoreCase(title.trim())) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    private static List<JTabbedPane> tabPanes(Component root) {
-        List<JTabbedPane> out = new ArrayList<>();
-        java.util.ArrayDeque<Component> queue = new java.util.ArrayDeque<>();
-        queue.add(root);
-        while (!queue.isEmpty()) {
-            Component c = queue.removeFirst();
-            if (c instanceof JTabbedPane tabs) {
-                out.add(tabs);
-            }
-            if (c instanceof Container container) {
-                for (Component child : container.getComponents()) {
-                    queue.addLast(child);
-                }
-            }
-        }
-        return out;
-    }
-
     // ---- annotate / combine -------------------------------------------------------------------
 
     private Map<String, Object> annotate(Args a) throws ToolException {
@@ -1023,7 +997,7 @@ final class McpTools {
         String requestedName = a.str("file_name", base);
         String outputName = burpUiScreenshot ? "burp_ui_" + requestedName.replaceFirst("(?i)^burp_ui_", "")
                 : requestedName;
-        return saved(out, null, null, outputName, List.of(), a.bool("return_image", true),
+        return saved(out, null, null, outputName, List.of(), a.bool("return_image", false),
                 "source " + src.getWidth() + "x" + src.getHeight() + " px");
     }
 
@@ -1107,10 +1081,17 @@ final class McpTools {
             g.dispose();
         }
         BufferedImage out = Decor.frame(body, a.str("title", null), notes(List.of(), a), unit, false, true);
-        return saved(out, null, null, a.str("file_name", "combined_{time}"), List.of(), a.bool("return_image", true), null);
+        return saved(out, null, null, a.str("file_name", "combined_{time}"), List.of(), a.bool("return_image", false), null);
     }
 
     // ---- screenshots --------------------------------------------------------------------------
+
+    private Map<String, Object> listTabs(Args a) throws ToolException {
+        int depth = Math.max(1, Math.min(6, a.integer("depth", 3)));
+        String outline = onEdt(() -> BurpTabs.outline(api.userInterface().swingUtils().suiteFrame(), depth));
+        return result(outline + "\nPass a path of these titles as page to capture_burp_ui, "
+                + "e.g. page=[\"Repeater\", \"1\"]. [visible] marks what the user currently sees.");
+    }
 
     private Map<String, Object> listShots(Args a) throws ToolException {
         int limit = Math.max(1, Math.min(200, a.integer("limit", 20)));
